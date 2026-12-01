@@ -14,6 +14,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   const mapEl = useRef<HTMLDivElement>(null);
   const mapRef = useRef<any>(null);
   const overlaysRef = useRef<Map<string, any>>(new Map());
+  const areaInfoWindowRef = useRef<any>(null);
   const markerRef = useRef<any>(null);
   const draftOverlayRef = useRef<any>(null);
   const draftPointsRef = useRef<Point[]>([]);
@@ -70,10 +71,28 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
       fillColor: area.color,
       fillOpacity: area.id === selectedId ? 0.32 : 0.18
     });
+    kakao.maps.event.addListener(polygonOverlay, "click", (mouseEvent: any) => {
+      if (drawModeRef.current) return;
+      kakao.maps.event.preventMap();
+
+      const label = document.createElement("div");
+      label.style.padding = "8px 12px";
+      label.style.maxWidth = "220px";
+      label.style.overflowWrap = "anywhere";
+      label.textContent = area.name;
+
+      areaInfoWindowRef.current?.close();
+      areaInfoWindowRef.current = new kakao.maps.InfoWindow({
+        position: mouseEvent.latLng,
+        content: label
+      });
+      areaInfoWindowRef.current.open(mapRef.current);
+    });
     overlaysRef.current.set(area.id, polygonOverlay);
   }, [selectedId]);
 
   const redrawAll = useCallback((list: Area[]) => {
+    areaInfoWindowRef.current?.close();
     overlaysRef.current.forEach(overlay => overlay.setMap(null));
     overlaysRef.current.clear();
     list.forEach(paintArea);
@@ -105,6 +124,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
         setNotice("지도 준비 완료 · 영역을 그리거나 주소를 검색하세요.");
         saved.forEach(paintArea);
         kakao.maps.event.addListener(map, "click", (mouseEvent: any) => {
+          areaInfoWindowRef.current?.close();
           if (!drawModeRef.current) return;
           const latlng = mouseEvent.latLng;
           const next: Point = [latlng.getLng(), latlng.getLat()];
@@ -151,6 +171,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
 
   const startDrawing = () => {
     if (!canCreate) { setNotice("게스트 계정은 폴리곤을 생성할 수 없습니다."); return; }
+    areaInfoWindowRef.current?.close();
     draftPointsRef.current = [];
     setDraftPoints([]);
     setAreaName("");
