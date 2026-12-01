@@ -1,14 +1,21 @@
 import "./role-permissions.css";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MapPin, Plus, Search, Trash2, Pencil, Check, X, Download, Upload, LocateFixed, Layers, MousePointer2, Undo2 } from "lucide-react";
+import { MapPin, Plus, Search, Trash2, Pencil, Check, X, Download, Upload, LocateFixed, Layers, MousePointer2, Undo2, FolderPlus, Folder, ChevronDown, ChevronRight, Eye, EyeOff } from "lucide-react";
 import booleanPointInPolygon from "@turf/boolean-point-in-polygon";
 import { point, polygon } from "@turf/helpers";
-import { deleteArea, getUserRole, loadAreas, replaceAllAreas, saveArea, type UserRole } from "./db";
-import type { Area, Point, SearchResult } from "./types";
+import { deleteArea, deleteFolder, getUserRole, loadAreas, loadFolders, moveAreas, replaceAllAreas, saveArea, saveFolder, type UserRole } from "./db";
+import type { Area, AreaFolder, Point, SearchResult } from "./types";
 import { getSession, isAuthConfigured, signIn, signOut, type AuthSession } from "./auth";
 
 const COLORS = ["#2878D0", "#16A085", "#D97706", "#8B5CF6", "#E05252", "#0F9D8A"];
 const DEFAULT_CENTER = { lat: 37.5665, lng: 126.9780 };
+
+function toggleKey(keys: Set<string>, key: string) {
+  const next = new Set(keys);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return next;
+}
 
 function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut: () => void }) {
   const mapEl = useRef<HTMLDivElement>(null);
@@ -23,6 +30,15 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   const [sdkReady, setSdkReady] = useState(false);
   const [role, setRole] = useState<UserRole | null>(null);
   const [areas, setAreas] = useState<Area[]>([]);
+  const [folders, setFolders] = useState<AreaFolder[]>([]);
+  const [folderStatus, setFolderStatus] = useState<"loading" | "ready" | "error">("loading");
+  const foldersReady = folderStatus === "ready";
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
+  const [hiddenFolders, setHiddenFolders] = useState<Set<string>>(new Set());
+  const [checkedAreas, setCheckedAreas] = useState<Set<string>>(new Set());
+  const [folderDraft, setFolderDraft] = useState<{ id: string | null; name: string } | null>(null);
+  const [moveTarget, setMoveTarget] = useState("");
+  const [folderBusy, setFolderBusy] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [drawMode, setDrawMode] = useState(false);
   const [draftPoints, setDraftPoints] = useState<Point[]>([]);
@@ -41,6 +57,30 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   const canImport = role === "admin";
   const canManageArea = (area: Area) => role === "admin" || (role === "editor" && area.userId === session.user.id);
   const roleLabel = role === "admin" ? "관리자" : role === "editor" ? "일반 사용자" : role === "viewer" ? "게스트 · 조회 전용" : "권한 확인 중";
+
+  const canManageFolder = (folder: AreaFolder) =>
+    role === "admin" || (role === "editor" && folder.user_id === session.user.id);
+  const selectedForMove = areas.filter(area => checkedAreas.has(area.id) && canManageArea(area));
+  const folderGroups = new Map<string, Area[]>();
+  const folderKeys = new Set(folders.map(folder => folder.id));
+  for (const area of areas) {
+    const key = area.folderId && folderKeys.has(area.folderId) ? area.folderId : "";
+    const group = folderGroups.get(key);
+    if (group) group.push(area);
+    else folderGroups.set(key, [area]);
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    loadFolders(session).then(value => {
+      if (cancelled) return;
+      setFolders(value);
+      setFolderStatus("ready");
+    }).catch(() => {
+      if (!cancelled) setFolderStatus("error");
+    });
+    return () => { cancelled = true; };
+  }, [session]);
 
   useEffect(() => {
     let cancelled = false;
@@ -159,8 +199,13 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   }, [session]); // SDK bootstrap once
 
   useEffect(() => {
-    if (sdkReady) redrawAll(areas);
-  }, [areas, selectedId, sdkReady, redrawAll]);
+    if (!sdkReady) return;
+    const folderIds = new Set(folders.map(folder => folder.id));
+    redrawAll(areas.filter(area => {
+      const key = area.folderId && folderIds.has(area.folderId) ? area.folderId : "";
+      return !hiddenFolders.has(key);
+    }));
+  }, [areas, folders, hiddenFolders, sdkReady, redrawAll]);
 
   useEffect(() => {
     if (mapRef.current && window.kakao) {
@@ -265,6 +310,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
     if (!window.confirm(`'${area.name}' 영역을 삭제할까요?`)) return;
     await deleteArea(area.id, session);
     setAreas(prev => prev.filter(a => a.id !== area.id));
+    setCheckedAreas(previous => new Set([...previous].filter(id => id !== area.id)));
     if (selectedId === area.id) setSelectedId(null);
     setNotice(`'${area.name}' 영역을 삭제했습니다.`);
   };
@@ -289,7 +335,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   };
 
   const importJson = async (file?: File) => {
-    if (!file) return;
+    if (!file || !foldersReady || folderBusy) return;
     if (!canImport) { setNotice("백업 파일 불러오기는 관리자 계정만 사용할 수 있습니다."); return; }
     try {
       const parsed = JSON.parse(await file.text());
@@ -300,14 +346,82 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
         a.points.every((p: any) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))
       )) throw new Error("invalid");
       if (!window.confirm(`${incoming.length}개 영역으로 현재 데이터를 교체할까요?`)) return;
-      await replaceAllAreas(incoming, session);
-      setAreas(incoming.map((area: Area) => ({ ...area, userId: area.userId || session.user.id }))); setSelectedId(null);
+      const restored = incoming.map((area: Area) => ({
+        ...area,
+        userId: area.userId || session.user.id,
+        folderId: area.folderId && folderKeys.has(area.folderId) ? area.folderId : null
+      }));
+      await replaceAllAreas(restored, session);
+      setAreas(restored);
+      setCheckedAreas(new Set());
+      setSelectedId(null);
       setNotice(`${incoming.length}개 영역을 불러왔습니다.`);
     } catch { setNotice("올바른 백업 JSON 파일이 아닙니다."); }
   };
 
+  const submitFolder = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const name = folderDraft?.name.trim();
+    if (!name || !folderDraft || folderBusy) return;
+    setFolderBusy(true);
+    try {
+      const folder = await saveFolder(name, folderDraft.id, session);
+      setFolders(previous => [...previous.filter(item => item.id !== folder.id), folder]
+        .sort((a, b) => a.name.localeCompare(b.name, "ko")));
+      setFolderDraft(null);
+      setNotice(folderDraft.id ? "폴더 이름을 변경했습니다." : "폴더를 만들었습니다.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "폴더를 저장하지 못했습니다.");
+    } finally {
+      setFolderBusy(false);
+    }
+  };
+
+  const removeFolder = async (folder: AreaFolder) => {
+    if (folderBusy || !window.confirm(`'${folder.name}' 폴더를 삭제할까요? 영역은 미분류로 이동합니다.`)) return;
+    setFolderBusy(true);
+    try {
+      await deleteFolder(folder.id, session);
+      setFolders(previous => previous.filter(item => item.id !== folder.id));
+      setAreas(previous => previous.map(area => area.folderId === folder.id ? { ...area, folderId: null } : area));
+      if (moveTarget === folder.id) setMoveTarget("");
+      if (folderDraft?.id === folder.id) setFolderDraft(null);
+      setNotice("폴더를 삭제했습니다. 폴더의 영역은 미분류로 이동했습니다.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "폴더를 삭제하지 못했습니다.");
+    } finally {
+      setFolderBusy(false);
+    }
+  };
+
+  const moveSelectedAreas = async () => {
+    if (folderBusy || !moveTarget || !selectedForMove.length) return;
+    const folderId = moveTarget === "unfiled" ? null : moveTarget;
+    setFolderBusy(true);
+    try {
+      const moved = new Set(await moveAreas(selectedForMove.map(area => area.id), folderId, session));
+      setAreas(previous => previous.map(area => moved.has(area.id) ? { ...area, folderId } : area));
+      setCheckedAreas(previous => new Set([...previous].filter(id => !moved.has(id))));
+      setNotice(moved.size === selectedForMove.length
+        ? `${moved.size}개 영역을 이동했습니다.`
+        : `선택한 ${selectedForMove.length}개 중 ${moved.size}개 영역을 이동했습니다.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "영역을 이동하지 못했습니다.");
+    } finally {
+      setFolderBusy(false);
+    }
+  };
+
   const focusArea = (area: Area) => {
     setSelectedId(area.id);
+    const folderKey = area.folderId && folderKeys.has(area.folderId) ? area.folderId : "";
+    if (hiddenFolders.has(folderKey)) {
+      setHiddenFolders(previous => {
+        const next = new Set(previous);
+        next.delete(folderKey);
+        return next;
+      });
+    }
     if (mapRef.current && window.kakao) {
       const bounds = new window.kakao.maps.LatLngBounds();
       area.points.forEach(([lng, lat]) => bounds.extend(new window.kakao.maps.LatLng(lat, lng)));
@@ -324,7 +438,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
           <span className="signed-in">{session.user.email}</span>
           <button className="button subtle" onClick={onSignOut}>로그아웃</button>
           <button className="button subtle" onClick={exportJson}><Download size={16}/> 백업</button>
-          {canImport && <label className="button subtle file-button"><Upload size={16}/> 불러오기<input type="file" accept=".json,application/json" onChange={e => importJson(e.target.files?.[0])}/></label>}
+          {canImport && foldersReady && <label className="button subtle file-button"><Upload size={16}/> 불러오기<input type="file" accept=".json,application/json" disabled={folderBusy} onChange={e => importJson(e.target.files?.[0])}/></label>}
         </div>
       </header>
 
@@ -339,7 +453,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
             {searchResult && <div className="result-card">
               <div className="result-title"><LocateFixed size={16}/> 검색 결과</div>
               <div className="result-address">{searchResult.address}</div>
-              {matchedAreas.length ? <div className="match-list"><span className="status good">폴리곤 내부</span>{matchedAreas.map(a => <button key={a.id} className="match-item" onClick={() => focusArea(a)}><i style={{background:a.color}}/>{a.name}</button>)}</div>
+              {matchedAreas.length ? <div className="match-list"><span className="status good">폴리곤 내부</span>{matchedAreas.map(a => <button key={a.id} className="match-item" onClick={() => { const area = areas.find(item => item.id === a.id); if (area) focusArea(area); }}><i style={{background:a.color}}/>{a.name}</button>)}</div>
               : <div className="status neutral">저장된 영역에 포함되지 않음</div>}
             </div>}
           </section>
@@ -360,19 +474,74 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
                 <button className="button primary" onClick={finishDrawing} disabled={draftPoints.length<3}><Check size={15}/> 저장</button>
               </div>
             </div>}
-            <div className="area-list">
-              {!areas.length && <div className="empty-state"><div className="empty-icon"><Layers size={24}/></div><strong>저장된 영역이 없습니다</strong><span>{canCreate ? "새 폴리곤 그리기로 첫 영역을 만들어 보세요." : "조회할 수 있는 저장된 영역이 없습니다."}</span></div>}
-              {areas.map(area => <div key={area.id} className={`area-card ${selectedId===area.id?"active":""}`}>
-                <button className="area-main" onClick={() => focusArea(area)}>
-                  <i className="area-swatch" style={{background:area.color}}/>
-                  <span className="area-text"><strong>{area.name}</strong><small>{area.points.length}개 꼭짓점{area.description ? ` · ${area.description}` : ""}</small></span>
+            {foldersReady && canCreate && <div className="folder-tools">
+              <button className="button subtle" disabled={folderBusy} onClick={() => setFolderDraft({ id: null, name: "" })}>
+                <FolderPlus size={16}/> 새 폴더
+              </button>
+              {selectedForMove.length > 0 && <div className="folder-move">
+                <select aria-label="이동할 폴더" value={moveTarget} onChange={e => setMoveTarget(e.target.value)}>
+                  <option value="">이동할 폴더 선택</option>
+                  <option value="unfiled">미분류</option>
+                  {folders.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
+                </select>
+                <button className="button primary" disabled={!moveTarget || folderBusy} onClick={moveSelectedAreas}>
+                  {selectedForMove.length}개 이동
                 </button>
-                {canManageArea(area) && <div className="area-actions">
-                  <button className="icon-button small" title="이름 변경" onClick={() => {setEditingId(area.id);setEditName(area.name);}}><Pencil size={14}/></button>
-                  <button className="icon-button small danger" title="삭제" onClick={() => removeArea(area)}><Trash2 size={14}/></button>
-                </div>}
-                {canManageArea(area) && editingId===area.id && <div className="rename-row"><input value={editName} onChange={e=>setEditName(e.target.value)} onKeyDown={e=>e.key==="Enter"&&renameArea(area)}/><button onClick={()=>renameArea(area)}><Check size={15}/></button><button onClick={()=>setEditingId(null)}><X size={15}/></button></div>}
-              </div>)}
+              </div>}
+            </div>}
+            {folderDraft && <form className="rename-row folder-rename" onSubmit={submitFolder}>
+              <input autoFocus aria-label="폴더 이름" placeholder="폴더 이름" maxLength={80}
+                value={folderDraft.name} onChange={e => setFolderDraft({ ...folderDraft, name: e.target.value })}/>
+              <button type="submit" aria-label="폴더 이름 저장" disabled={folderBusy || !folderDraft.name.trim()}><Check size={15}/></button>
+              <button type="button" aria-label="취소" disabled={folderBusy} onClick={() => setFolderDraft(null)}><X size={15}/></button>
+            </form>}
+            <div className="area-list">
+              {folderStatus === "error" && <div className="status neutral" role="status">폴더를 불러오지 못했습니다. 새로고침해 주세요.</div>}
+              {!areas.length && !folders.length && <div className="empty-state"><div className="empty-icon"><Layers size={24}/></div><strong>저장된 영역이 없습니다</strong></div>}
+              {[...folders, { id: "", name: "미분류", user_id: null }].map(folder => {
+                const group = folderGroups.get(folder.id) ?? [];
+                const collapsed = collapsedFolders.has(folder.id);
+                const hidden = hiddenFolders.has(folder.id);
+                return <div className="area-folder" key={folder.id}>
+                  <div className="folder-header">
+                    <button className="folder-toggle" aria-expanded={!collapsed}
+                      onClick={() => setCollapsedFolders(previous => toggleKey(previous, folder.id))}>
+                      {collapsed ? <ChevronRight size={15}/> : <ChevronDown size={15}/>}
+                      <Folder size={16}/><span>{folder.name}</span><span className="count">{group.length}</span>
+                    </button>
+                    <button className="icon-button small" aria-label={`${folder.name} 지도에 ${hidden ? "표시" : "숨기기"}`}
+                      onClick={() => setHiddenFolders(previous => toggleKey(previous, folder.id))}>
+                      {hidden ? <EyeOff size={15}/> : <Eye size={15}/>}
+                    </button>
+                    {folder.id && canManageFolder(folder) && <>
+                      <button className="icon-button small" aria-label={`${folder.name} 폴더 이름 변경`} disabled={folderBusy}
+                        onClick={() => setFolderDraft({ id: folder.id, name: folder.name })}><Pencil size={14}/></button>
+                      <button className="icon-button small danger" aria-label={`${folder.name} 폴더 삭제`} disabled={folderBusy}
+                        onClick={() => removeFolder(folder)}><Trash2 size={14}/></button>
+                    </>}
+                  </div>
+                  {!collapsed && <div className="folder-areas">
+                    {group.map(area => <div key={area.id} className={`area-card ${selectedId===area.id?"active":""}`}>
+                      {foldersReady && canManageArea(area) && <input
+                        type="checkbox"
+                        className="area-select"
+                        aria-label={`${area.name} 이동 대상으로 선택`}
+                        checked={checkedAreas.has(area.id)}
+                        onChange={() => setCheckedAreas(previous => toggleKey(previous, area.id))}
+                      />}
+                      <button className="area-main" onClick={() => focusArea(area)}>
+                        <i className="area-swatch" style={{background:area.color}}/>
+                        <span className="area-text"><strong>{area.name}</strong><small>{area.points.length}개 꼭짓점{area.description ? ` · ${area.description}` : ""}</small></span>
+                      </button>
+                      {canManageArea(area) && <div className="area-actions">
+                        <button className="icon-button small" title="이름 변경" onClick={() => {setEditingId(area.id);setEditName(area.name);}}><Pencil size={14}/></button>
+                        <button className="icon-button small danger" title="삭제" onClick={() => removeArea(area)}><Trash2 size={14}/></button>
+                      </div>}
+                      {canManageArea(area) && editingId===area.id && <div className="rename-row"><input value={editName} onChange={e=>setEditName(e.target.value)} onKeyDown={e=>e.key==="Enter"&&renameArea(area)}/><button onClick={()=>renameArea(area)}><Check size={15}/></button><button onClick={()=>setEditingId(null)}><X size={15}/></button></div>}
+                    </div>)}
+                  </div>}
+                </div>;
+              })}
             </div>
           </section>
           <div className="sidebar-footer"><span className={`connection-dot ${sdkReady?"online":""}`}/>{notice}</div>

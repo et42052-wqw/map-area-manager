@@ -13,3 +13,61 @@
 @media(max-width:620px){.app-shell{height:auto;min-height:100vh;overflow:visible}.workspace{display:flex;flex-direction:column}.sidebar{order:2;border-right:0}.map-panel{order:1;height:58vh;min-height:380px}.areas-section{min-height:300px}.topbar{height:60px}.map-toolbar{height:48px}.map-legend{bottom:10px;left:10px}.drawing-indicator{font-size:0!important}.drawing-indicator span{font-size:10px}.top-actions .button{padding:7px;font-size:10px}}
 
 .auth-screen{min-height:100vh;display:grid;place-items:center;padding:24px;background:#f3f6fa}.auth-card{width:min(100%,390px);background:#fff;border:1px solid #e3e9f0;border-radius:14px;padding:30px;box-shadow:0 12px 40px #1e293b0d}.auth-mark{width:46px;height:46px;display:grid;place-items:center;border-radius:12px;background:#e8f1ff;color:#2469bb}.auth-card h1{font-size:20px;margin:18px 0 5px}.auth-card p{font-size:12px;color:#7a8798;line-height:1.6;margin:0 0 20px}.auth-card label{display:block;font-size:11px;font-weight:600;color:#536174;margin:13px 0}.auth-card input{display:block;width:100%;height:40px;border:1px solid #dce3ec;border-radius:7px;padding:0 10px;margin-top:6px;outline:0}.auth-card input:focus{border-color:#4388d7;box-shadow:0 0 0 3px #e8f2ff}.auth-error{font-size:11px;color:#c43d3d;background:#fff1f1;border-radius:6px;padding:9px;margin:12px 0}.signed-in{font-size:11px;color:#718096;align-self:center}
+
+.folder-tools, .folder-move, .folder-header, .folder-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.folder-tools {
+  align-items: stretch;
+  flex-direction: column;
+  margin-bottom: 8px;
+}
+.folder-tools > button { align-self: flex-start; }
+.folder-move select {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  border: 1px solid #dce3ec;
+  border-radius: 8px;
+  background: white;
+  color: #445064;
+  font: inherit;
+  font-size: 12px;
+}
+.folder-rename { margin-bottom: 8px; }
+.folder-header {
+  background: #f1f5f9;
+  border-radius: 8px;
+  padding: 3px 4px;
+}
+.folder-toggle {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 5px 3px;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  color: #445064;
+}
+.folder-toggle svg, .folder-header > button { flex-shrink: 0; }
+.folder-toggle > span:first-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folder-areas { display: grid; gap: 5px; }
+.folder-areas:not(:empty) { padding-top: 5px; }
+.area-select {
+  position: absolute;
+  top: 9px;
+  left: 8px;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: #246fca;
+}
+.area-select + .area-main { padding-left: 21px; }
