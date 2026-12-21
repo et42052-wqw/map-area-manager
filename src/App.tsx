@@ -215,6 +215,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   }, [drawMode]);
 
   const startDrawing = () => {
+    clearParcel();
     if (!canCreate) { setNotice("게스트 계정은 폴리곤을 생성할 수 없습니다."); return; }
     areaInfoWindowRef.current?.close();
     draftPointsRef.current = [];
@@ -270,16 +271,89 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
     setNotice(`'${name}' 영역을 저장했습니다.`);
   };
 
+
+  const [parcelKey, setParcelKey] = useState(() => sessionStorage.getItem("vworldKey") || "");
+  const [parcel, setParcel] = useState<{points:Point[]; address:string; pnu:string} | null>(null);
+  const [parcelName, setParcelName] = useState("");
+  const [parcelMessage, setParcelMessage] = useState("");
+  const [savingParcel, setSavingParcel] = useState(false);
+  const lookupId = useRef(0);
+  const clearParcel = () => {
+    lookupId.current++;
+    setParcel(null);
+    setParcelMessage("");
+  };
+  useEffect(() => {
+    if (!parcel || !mapRef.current) return;
+    const maps = window.kakao.maps;
+    const path = parcel.points.map(([lng,lat]) => new maps.LatLng(lat,lng));
+    const bounds = new maps.LatLngBounds();
+    path.forEach(p => bounds.extend(p));
+    const overlay = new maps.Polygon({map:mapRef.current, path, strokeWeight:3,
+      strokeColor:"#c2410c", strokeOpacity:1, fillColor:"#fb923c", fillOpacity:0.35, zIndex:20});
+    mapRef.current.setBounds(bounds);
+    return () => overlay.setMap(null);
+  }, [parcel]);
+
+  const previewParcel = async (a:any, id:number) => {
+    try {
+      const pnu = parcelNumber(a);
+      setParcelMessage("필지 경계를 조회하고 있습니다…");
+      const points = await fetchParcel(pnu, parcelKey.trim(), Number(a.x), Number(a.y));
+      if (id !== lookupId.current) return;
+      setParcel({address:a.address_name, points, pnu});
+      setParcelName(a.address_name);
+      setParcelMessage("주황색 경계 · 브이월드 연속지적도(참고용)");
+    } catch (e) {
+      if (id === lookupId.current) setParcelMessage(e instanceof Error ? e.message : "필지 조회 실패");
+    }
+  };
+  const saveParcel = async () => {
+    if (!parcel || !canCreate || savingParcel || drawMode || !parcelName.trim()) return;
+    const id = lookupId.current;
+    const description = "브이월드 연속지적도 · " + parcel.address + " · PNU " + parcel.pnu;
+    if (areas.some(a => a.description.endsWith("PNU " + parcel.pnu))) {
+      setParcelMessage("이미 저장된 필지입니다."); return;
+    }
+    const area: Area = {id:crypto.randomUUID(), name:parcelName.trim(), color:areaColor,
+      points:parcel.points, description, createdAt:Date.now(), userId:session.user.id};
+    setSavingParcel(true);
+    try {
+      await saveArea(area, session);
+      setAreas(prev => [...prev,area]);
+      if (id === lookupId.current) {
+        clearParcel();
+        setSelectedId(area.id);
+        if (searchResult && booleanPointInPolygon(point([searchResult.x,searchResult.y]),
+            polygon([[...area.points,area.points[0]]])))
+          setMatchedAreas(prev => [...prev,area]);
+      }
+      setNotice(area.name + " 영역을 저장했습니다.");
+    } catch {
+      if (id === lookupId.current) setParcelMessage("저장 실패 · 권한과 연결 상태를 확인하세요.");
+    } finally { setSavingParcel(false); }
+  };
   const searchAddress = () => {
+    clearParcel();
+    const id = lookupId.current;
     if (!query.trim()) { setNotice("검색할 주소를 입력해 주세요."); return; }
     if (!geocoderRef.current) { setNotice("지도 서비스가 아직 준비되지 않았습니다."); return; }
     geocoderRef.current.addressSearch(query.trim(), (result: any[], status: string) => {
+      if (id !== lookupId.current) return;
       if (status !== window.kakao.maps.services.Status.OK || !result.length) {
         setSearchResult(null); setMatchedAreas([]);
         setNotice("주소를 찾지 못했습니다. 도로명 또는 지번 주소를 확인해 주세요.");
         return;
       }
       const item = result[0];
+      if (parcelKey.trim() && !drawMode && !item.road_address?.address_name?.includes(query.trim()) && item.address) {
+        const a = item.address;
+        const number = (a.mountain_yn === "Y" ? "산" : "") + a.main_address_no + (Number(a.sub_address_no) ? "-" + a.sub_address_no : "");
+        const entered = query.trim().match(/(?:^|\s)(산\s*)?\d+(?:-\d+)?(?:번지)?$/)?.[0].replace(/\s|번지/g,"");
+        if (result.length === 1 && entered === number && item.address_type !== "ROAD_ADDR" && item.address_type !== "ROAD")
+          void previewParcel(a,id);
+        else setParcelMessage("경계 조회는 시·군과 동·리, 정확한 지번을 입력하세요.");
+      }
       const found: SearchResult = {
         address: item.road_address?.address_name || item.address?.address_name || query,
         x: Number(item.x), y: Number(item.y)
@@ -447,9 +521,25 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
           <section className="search-section">
             <div className="section-heading"><h2>주소 검색</h2><MapPin size={17}/></div>
             <div className="search-box">
-              <input value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => e.key === "Enter" && searchAddress()} placeholder="도로명 또는 지번 주소"/>
+              <input value={query} onChange={e => {clearParcel(); setQuery(e.target.value);}} onKeyDown={e => e.key === "Enter" && searchAddress()} placeholder="도로명 또는 지번 주소"/>
               <button aria-label="주소 검색" onClick={searchAddress}><Search size={18}/></button>
             </div>
+            <details style={{marginTop:10,fontSize:13}}>
+              <summary>필지 경계 자동 조회 설정 {parcelKey.trim() ? "· 켜짐" : "· 꺼짐"}</summary>
+              <p>브이월드 2D 데이터 API의 웹용 인증키를 입력한 뒤 시·군과 동·리를 포함한 지번을 검색하세요. 키는 이 탭에서만 유지됩니다.</p>
+              <input type="password" aria-label="브이월드 웹 인증키" placeholder="브이월드 웹 인증키" autoComplete="off"
+                value={parcelKey} onChange={e => {clearParcel(); setParcelKey(e.target.value); sessionStorage.setItem("vworldKey",e.target.value);}}/>
+            </details>
+            {parcelMessage && <div className="result-card" role="status">
+              <strong>{parcelMessage}</strong>
+              {parcel && <>
+                <p>{parcel.address}</p>
+                {canCreate && <><label>영역 이름<input value={parcelName} onChange={e=>setParcelName(e.target.value)}/></label>
+                  <button className="button primary full" disabled={savingParcel || drawMode || !parcelName.trim()} onClick={saveParcel}>
+                    {savingParcel ? "저장 중…" : "이 필지를 구역으로 저장"}</button></>}
+                <button className="button subtle" disabled={savingParcel} onClick={clearParcel}>경계 닫기</button>
+              </>}
+            </div>}
             {searchResult && <div className="result-card">
               <div className="result-title"><LocateFixed size={16}/> 검색 결과</div>
               <div className="result-address">{searchResult.address}</div>
@@ -601,4 +691,58 @@ export default function App() {
     </div>
   );
   return <MapWorkspace session={session} onSignOut={handleLogout}/>;
+}
+
+function parcelNumber(a: any): string {
+  if (!/^\d{10}$/.test(a?.b_code ?? "") || !/^[0-9]{1,4}$/.test(a.main_address_no)
+    || !/^\d{0,4}$/.test(a.sub_address_no ?? "") || !["Y","N"].includes(a.mountain_yn))
+    throw Error("법정동과 지번을 확인해 주세요.");
+  return a.b_code + (a.mountain_yn === "Y" ? "2" : "1")
+    + String(a.main_address_no).padStart(4,"0") + String(a.sub_address_no || "0").padStart(4,"0");
+}
+
+function parcelRing(response: any, pnu: string): Point[] {
+  if (response?.status === "ERROR") throw Error("브이월드 인증키, 등록 도메인 및 API 이용 상태를 확인하세요.");
+  const features = response?.result?.featureCollection?.features;
+  if (!Array.isArray(features) || features.length !== 1 || features[0]?.properties?.pnu !== pnu)
+    throw Error("해당 지번과 일치하는 단일 필지 경계를 찾지 못했습니다.");
+  const g = features[0].geometry;
+  const rings = g?.type === "Polygon" ? g.coordinates :
+    g?.type === "MultiPolygon" && g.coordinates?.length === 1 ? g.coordinates[0] : null;
+  if (!Array.isArray(rings) || rings.length !== 1)
+    throw Error("분리된 필지나 내부에 구멍이 있는 필지는 현재 저장할 수 없습니다.");
+  const ring = rings[0];
+  if (!Array.isArray(ring) || ring.length < 4 || !ring.every(p => Array.isArray(p)
+    && Number.isFinite(p[0]) && Number.isFinite(p[1]) && p[0]>124 && p[0]<132 && p[1]>32 && p[1]<39)
+    || ring[0][0] !== ring[ring.length-1][0] || ring[0][1] !== ring[ring.length-1][1]
+    || new Set(ring.map(p => p.slice(0,2).join(","))).size < 3)
+    throw Error("필지 경계 좌표가 올바르지 않습니다.");
+  return ring.slice(0,-1).map(([x,y]: Point) => [x,y]);
+}
+
+function fetchParcel(pnu: string, key: string, x: number, y: number): Promise<Point[]> {
+  return new Promise((resolve, reject) => {
+    const callback = "parcel_" + crypto.randomUUID().replace(/-/g, "");
+    const script = document.createElement("script");
+    const params = new URLSearchParams({
+      service:"data", request:"GetFeature", version:"2.0", data:"LP_PA_CBND_BUBUN",
+      format:"json", crs:"EPSG:4326", geometry:"true", attribute:"true",
+      geomFilter:"BOX("+(x-.02)+","+(y-.02)+","+(x+.02)+","+(y+.02)+")",
+      attrFilter:"pnu:=:"+pnu, domain:location.origin, key, callback
+    });
+    const clean = () => {
+      clearTimeout(timer);
+      script.remove();
+      delete (window as any)[callback];
+    };
+    const fail = () => { clean(); reject(Error("필지 조회 실패 · 브이월드 연결과 인증키를 확인하세요.")); };
+    const timer = window.setTimeout(fail, 15000);
+    (window as any)[callback] = (data: any) => {
+      clean();
+      try { resolve(parcelRing(data?.response, pnu)); } catch (err) { reject(err); }
+    };
+    script.onerror = fail;
+    script.src = "https://api.vworld.kr/req/data?" + params;
+    document.head.appendChild(script);
+  });
 }
