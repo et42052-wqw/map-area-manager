@@ -701,12 +701,17 @@ function parcelNumber(a: any): string {
     + String(a.main_address_no).padStart(4,"0") + String(a.sub_address_no || "0").padStart(4,"0");
 }
 
-function parcelRing(response: any, pnu: string): Point[] {
-  if (response?.status === "ERROR") throw Error("브이월드 인증키, 등록 도메인 및 API 이용 상태를 확인하세요.");
+function parcelRing(response: any, pnu: string, key: string): Point[] {
+  if (response?.status === "ERROR") {
+    const e = response.error || {};
+    const detail = [e.code, e.text || e.message].filter(v => typeof v === "string").join(" · ")
+      .split(key).join("***").replace(/https?:\/\/\S+|[a-z0-9-]{24,}/gi,"***").slice(0,180);
+    throw Error("브이월드 오류 · " + (detail || "상세 정보 없음"));
+  }
   const features = response?.result?.featureCollection?.features;
-  if (!Array.isArray(features) || features.length !== 1 || features[0]?.properties?.pnu !== pnu)
+  if (!Array.isArray(features) || features.filter(f => f?.properties?.pnu === pnu).length !== 1)
     throw Error("해당 지번과 일치하는 단일 필지 경계를 찾지 못했습니다.");
-  const g = features[0].geometry;
+  const g = features.find(f => f?.properties?.pnu === pnu).geometry;
   const rings = g?.type === "Polygon" ? g.coordinates :
     g?.type === "MultiPolygon" && g.coordinates?.length === 1 ? g.coordinates[0] : null;
   if (!Array.isArray(rings) || rings.length !== 1)
@@ -720,15 +725,17 @@ function parcelRing(response: any, pnu: string): Point[] {
   return ring.slice(0,-1).map(([x,y]: Point) => [x,y]);
 }
 
-function fetchParcel(pnu: string, key: string, x: number, y: number): Promise<Point[]> {
+function fetchParcel(pnu: string, key: string, x: number, y: number, pointOnly = false): Promise<Point[]> {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return Promise.reject(Error("주소 좌표를 확인하세요."));
   return new Promise((resolve, reject) => {
     const callback = "parcel_" + crypto.randomUUID().replace(/-/g, "");
     const script = document.createElement("script");
     const params = new URLSearchParams({
       service:"data", request:"GetFeature", version:"2.0", data:"LP_PA_CBND_BUBUN",
       format:"json", crs:"EPSG:4326", geometry:"true", attribute:"true",
-      geomFilter:"BOX("+(x-.02)+","+(y-.02)+","+(x+.02)+","+(y+.02)+")",
-      attrFilter:"pnu:=:"+pnu, domain:location.origin, key, callback
+      geomFilter:pointOnly ? "POINT("+x+" "+y+")" : "BOX("+(x-.0005)+","+(y-.0005)+","+(x+.0005)+","+(y+.0005)+")",
+      ...(pointOnly ? {} : {attrFilter:"pnu:=:"+pnu}),
+      domain:location.origin, key, callback
     });
     const clean = () => {
       clearTimeout(timer);
@@ -739,7 +746,13 @@ function fetchParcel(pnu: string, key: string, x: number, y: number): Promise<Po
     const timer = window.setTimeout(fail, 15000);
     (window as any)[callback] = (data: any) => {
       clean();
-      try { resolve(parcelRing(data?.response, pnu)); } catch (err) { reject(err); }
+      const res = data?.response;
+      if (!pointOnly && (res?.status === "NOT_FOUND" ||
+          (res?.status === "ERROR" && !/KEY|AUTH|DOMAIN|ACCESS|LIMIT|QUOTA|인증|도메인/i.test([res.error?.code,res.error?.text].join(" "))))) {
+        resolve(fetchParcel(pnu,key,x,y,true));
+        return;
+      }
+      try { resolve(parcelRing(res, pnu, key)); } catch (err) { reject(err); }
     };
     script.onerror = fail;
     script.src = "https://api.vworld.kr/req/data?" + params;
