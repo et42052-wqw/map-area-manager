@@ -6,7 +6,7 @@ export interface Area {
   name: string;
   color: string;
   description: string;
-  points: Point[];
+  points: Point[] | Point[][];
   createdAt: number;
 }
 export interface SearchResult {
