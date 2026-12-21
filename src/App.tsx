@@ -1,6 +1,6 @@
 import "./role-permissions.css";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MapPin, Plus, Search, Trash2, Pencil, Check, X, Download, Upload, LocateFixed, Layers, MousePointer2, Undo2, FolderPlus, Folder, ChevronDown, ChevronRight, Eye, EyeOff } from "lucide-react";
+import { MapPin, Plus, Search, Trash2, Pencil, Check, X, Download, Upload, LocateFixed, Layers, MousePointer2, Undo2, FolderPlus, Folder, ChevronDown, ChevronRight, Eye, EyeOff, Settings } from "lucide-react";
 import booleanPointInPolygon from "@turf/boolean-point-in-polygon";
 import { point, polygon } from "@turf/helpers";
 import { deleteArea, deleteFolder, getUserRole, loadAreas, loadFolders, moveAreas, replaceAllAreas, saveArea, saveFolder, type UserRole } from "./db";
@@ -272,7 +272,34 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   };
 
 
-  const [parcelKey, setParcelKey] = useState(() => sessionStorage.getItem("vworldKey") || "");
+  const keyId = "map-area-manager:vworld:" + session.user.id;
+  const settings = useRef<HTMLDialogElement>(null);
+  const [parcelKey, setParcelKey] = useState(() =>
+    localStorage.getItem(keyId) || sessionStorage.getItem(keyId) || sessionStorage.getItem("vworldKey") || "");
+  const [keyDraft, setKeyDraft] = useState("");
+  const [rememberKey, setRememberKey] = useState(false);
+  const [keyError, setKeyError] = useState("");
+  useEffect(() => {
+    if (sessionStorage.getItem("vworldKey")) {
+      if (parcelKey && !localStorage.getItem(keyId)) sessionStorage.setItem(keyId, parcelKey);
+      sessionStorage.removeItem("vworldKey");
+    }
+  }, [keyId, parcelKey]);
+  function applyKey(value: string) {
+    try {
+      if (value) (rememberKey ? localStorage : sessionStorage).setItem(keyId, value);
+      if (!value || !rememberKey) localStorage.removeItem(keyId);
+      if (!value || rememberKey) sessionStorage.removeItem(keyId);
+    } catch {
+      setKeyError("브라우저의 사이트 데이터 저장 권한을 확인하세요.");
+      return;
+    }
+    setParcelKey(value);
+    setKeyDraft("");
+    clearParcel();
+    settings.current?.close();
+    setNotice(value ? "브이월드 설정을 저장했습니다." : "브이월드 키를 삭제했습니다.");
+  }
   const [parcel, setParcel] = useState<{points:Point[]; address:string; pnu:string} | null>(null);
   const [parcelName, setParcelName] = useState("");
   const [parcelMessage, setParcelMessage] = useState("");
@@ -510,11 +537,43 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
         <div className="top-actions">
           <span className={`role-badge ${role === "viewer" ? "viewer" : ""}`}>{roleLabel}</span>
           <span className="signed-in">{session.user.email}</span>
-          <button className="button subtle" onClick={onSignOut}>로그아웃</button>
+          <button className="button subtle" onClick={() => {
+            setKeyDraft(""); setKeyError("");
+            setRememberKey(!!localStorage.getItem(keyId));
+            settings.current?.showModal();
+          }}><Settings size={16}/> 설정</button>
+          <button className="button subtle" onClick={() => {sessionStorage.removeItem(keyId); onSignOut();}}>로그아웃</button>
           <button className="button subtle" onClick={exportJson}><Download size={16}/> 백업</button>
           {canImport && foldersReady && <label className="button subtle file-button"><Upload size={16}/> 불러오기<input type="file" accept=".json,application/json" disabled={folderBusy} onChange={e => importJson(e.target.files?.[0])}/></label>}
         </div>
       </header>
+      <dialog ref={settings} aria-labelledby="key-title" onClose={()=>setKeyDraft("")}
+        style={{width:"min(400px,92vw)",margin:"auto",padding:24,border:0,borderRadius:16,color:"#22334a",boxShadow:"0 12px 64px #10284840"}}>
+        <form style={{display:"grid",gap:16,fontSize:14,lineHeight:1.6}} onSubmit={e=>{
+          e.preventDefault(); applyKey(keyDraft.trim() || parcelKey);
+        }}>
+          <h2 id="key-title" style={{fontSize:18}}>브이월드 필지 조회 설정</h2>
+          <p>인증키를 등록하면 지번 검색 시 필지 경계가 자동으로 표시됩니다.</p>
+          <label>웹 인증키
+            <input type="password" autoComplete="off" style={{width:"100%",padding:10,border:"1px solid #ccd6e3",borderRadius:8}}
+              placeholder={parcelKey ? "등록됨 · 변경할 때만 입력" : "브이월드 개발키 입력"}
+              value={keyDraft} onChange={e=>setKeyDraft(e.target.value)}/>
+          </label>
+          <div>
+            <label style={{display:"flex",alignItems:"center",gap:8}}>
+              <input type="checkbox" style={{width:16,height:16}} checked={rememberKey} onChange={e=>setRememberKey(e.target.checked)}/>
+              이 브라우저에 키 기억하기
+            </label>
+            <p style={{fontSize:12,color:"#52647a",marginTop:6}}>체크하면 로그아웃 후에도 키가 이 기기에 남습니다. 공용 PC에서는 체크하지 마세요. 체크하지 않으면 이 탭에서 로그아웃하거나 탭을 닫을 때 삭제됩니다.</p>
+          </div>
+          {keyError && <p role="alert">{keyError}</p>}
+          <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}>
+            {parcelKey && <button type="button" className="button subtle" style={{marginRight:"auto",color:"#b42318"}} onClick={()=>applyKey("")}>키 삭제</button>}
+            <button type="button" className="button subtle" onClick={()=>settings.current?.close()}>취소</button>
+            <button className="button primary" disabled={!parcelKey && !keyDraft.trim()}>저장</button>
+          </div>
+        </form>
+      </dialog>
 
       <div className="workspace">
         <aside className="sidebar">
@@ -524,12 +583,6 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
               <input value={query} onChange={e => {clearParcel(); setQuery(e.target.value);}} onKeyDown={e => e.key === "Enter" && searchAddress()} placeholder="도로명 또는 지번 주소"/>
               <button aria-label="주소 검색" onClick={searchAddress}><Search size={18}/></button>
             </div>
-            <details style={{marginTop:10,fontSize:13}}>
-              <summary>필지 경계 자동 조회 설정 {parcelKey.trim() ? "· 켜짐" : "· 꺼짐"}</summary>
-              <p>브이월드 2D 데이터 API의 웹용 인증키를 입력한 뒤 시·군과 동·리를 포함한 지번을 검색하세요. 키는 이 탭에서만 유지됩니다.</p>
-              <input type="password" aria-label="브이월드 웹 인증키" placeholder="브이월드 웹 인증키" autoComplete="off"
-                value={parcelKey} onChange={e => {clearParcel(); setParcelKey(e.target.value); sessionStorage.setItem("vworldKey",e.target.value);}}/>
-            </details>
             {parcelMessage && <div className="result-card" role="status">
               <strong>{parcelMessage}</strong>
               {parcel && <>
