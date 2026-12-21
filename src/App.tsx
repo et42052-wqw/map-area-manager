@@ -98,8 +98,9 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   const paintArea = useCallback((area: Area) => {
     if (!mapRef.current || !window.kakao) return;
     const kakao = window.kakao;
-    const path = area.points.map(([lng, lat]) => new kakao.maps.LatLng(lat, lng));
-    const old = overlaysRef.current.get(area.id);
+    rings(area.points).forEach((ring,index)=>{
+    const path = ring.map(([lng, lat]) => new kakao.maps.LatLng(lat, lng));
+    const old = overlaysRef.current.get(area.id + ":" + index);
     if (old) old.setMap(null);
     const polygonOverlay = new kakao.maps.Polygon({
       map: mapRef.current,
@@ -128,7 +129,8 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
       });
       areaInfoWindowRef.current.open(mapRef.current);
     });
-    overlaysRef.current.set(area.id, polygonOverlay);
+    overlaysRef.current.set(area.id + ":" + index, polygonOverlay);
+    });
   }, [selectedId]);
 
   const redrawAll = useCallback((list: Area[]) => {
@@ -215,6 +217,8 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   }, [drawMode]);
 
   const startDrawing = () => {
+    if(savingParcel) return;
+    resetLots(); setBatch(false);
     clearParcel();
     if (!canCreate) { setNotice("게스트 계정은 폴리곤을 생성할 수 없습니다."); return; }
     areaInfoWindowRef.current?.close();
@@ -294,7 +298,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
       setKeyError("브라우저의 사이트 데이터 저장 권한을 확인하세요.");
       return;
     }
-    setParcelKey(value);
+    resetLots(); setParcelKey(value);
     setKeyDraft("");
     clearParcel();
     settings.current?.close();
@@ -351,8 +355,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
       if (id === lookupId.current) {
         clearParcel();
         setSelectedId(area.id);
-        if (searchResult && booleanPointInPolygon(point([searchResult.x,searchResult.y]),
-            polygon([[...area.points,area.points[0]]])))
+        if (searchResult && containsPosition(area,point([searchResult.x,searchResult.y])))
           setMatchedAreas(prev => [...prev,area]);
       }
       setNotice(area.name + " 영역을 저장했습니다.");
@@ -360,6 +363,73 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
       if (id === lookupId.current) setParcelMessage("저장 실패 · 권한과 연결 상태를 확인하세요.");
     } finally { setSavingParcel(false); }
   };
+
+  const [batch,setBatch]=useState(false);
+  const [lotText,setLotText]=useState("");
+  const [lotName,setLotName]=useState("");
+  const [lots,setLots]=useState<Lot[]>([]);
+  const [lotErrors,setLotErrors]=useState<string[]>([]);
+  const [lotStatus,setLotStatus]=useState("");
+  const [loadingLots,setLoadingLots]=useState(false);
+  const batchId=useRef(0);
+  const resetLots=()=>{
+    batchId.current++;
+    setLots([]); setLotErrors([]); setLotStatus(""); setLoadingLots(false);
+  };
+  useEffect(()=>()=>{batchId.current++;},[]);
+  useEffect(()=>{
+    if (!lots.length || !mapRef.current) return;
+    const maps=window.kakao.maps, bounds=new maps.LatLngBounds();
+    const previews=lots.map(lot=>{
+      const path=lot.points.map(([x,y])=>new maps.LatLng(y,x));
+      path.forEach(p=>bounds.extend(p));
+      return new maps.Polygon({map:mapRef.current,path,strokeWeight:2,strokeColor:"#c2410c",
+        fillColor:"#fb923c",fillOpacity:.35,zIndex:20});
+    });
+    mapRef.current.setBounds(bounds);
+    return ()=>previews.forEach(p=>p.setMap(null));
+  },[lots]);
+  async function previewLots(){
+    resetLots();
+    const id=batchId.current;
+    if(!parcelKey.trim()) return setLotStatus("상단 설정에서 브이월드 키를 등록하세요.");
+    if(!geocoderRef.current) return setLotStatus("지도 준비 후 다시 시도하세요.");
+    const queries=lotQueries(lotText);
+    const found=new Map<string,Lot>(), errors:string[]=[];
+    setLoadingLots(true);
+    for(const [i,{query,number}] of queries.entries()){
+      if(id!==batchId.current) return;
+      setLotStatus((i+1)+" / "+queries.length+" 조회 중");
+      try {
+        const a=await lookupLot(geocoderRef.current,query,number);
+        if(id!==batchId.current) return;
+        const pnu=parcelNumber(a);
+        if(found.has(pnu)) continue;
+        const points=await fetchParcel(pnu,parcelKey.trim(),Number(a.x),Number(a.y));
+        found.set(pnu,{address:a.address_name,points,pnu});
+      } catch(e){errors.push(query+" · "+(e instanceof Error?e.message:"조회 실패"));}
+    }
+    if(id!==batchId.current) return;
+    setLoadingLots(false); setLots([...found.values()]); setLotErrors(errors);
+    const duplicates=queries.length-found.size-errors.length;
+    setLotStatus(found.size+"필지 확인"+(duplicates?" · 중복 "+duplicates+"건 제외":"")+
+      (errors.length?" · 실패한 주소를 수정한 뒤 다시 조회하세요.":""));
+  }
+  async function saveLots(){
+    if(!canCreate || savingParcel || loadingLots || lotErrors.length || lots.length<2 || !lotName.trim()) return;
+    const area:Area={id:crypto.randomUUID(),name:lotName.trim(),userId:session.user.id,
+      color:areaColor,createdAt:Date.now(),points:lots.map(l=>l.points),
+      description:lots.map(l=>l.address).join(", ")};
+    setSavingParcel(true);
+    try {
+      await saveArea(area,session);
+      setAreas(prev=>[...prev,area]); setSelectedId(area.id);
+      resetLots(); setLotName(""); setLotText(""); setBatch(false);
+      setNotice(area.name+" · "+lots.length+"필지를 한 구역으로 저장했습니다.");
+    } catch {setLotStatus("저장 실패 · 권한과 연결 상태를 확인하세요.");}
+    finally {setSavingParcel(false);}
+  }
+
   const searchAddress = () => {
     clearParcel();
     const id = lookupId.current;
@@ -389,8 +459,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
       const pt = point([found.x, found.y]);
       const matches = areas.filter(area => {
         try {
-          const ring = [...area.points, area.points[0]];
-          return booleanPointInPolygon(pt, polygon([ring]));
+          return containsPosition(area,pt);
         } catch { return false; }
       });
       setMatchedAreas(matches);
@@ -443,8 +512,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
       const incoming = Array.isArray(parsed) ? parsed : parsed.areas;
       if (!Array.isArray(incoming) || !incoming.every((a: any) =>
         a && typeof a.id === "string" && typeof a.name === "string" &&
-        Array.isArray(a.points) && a.points.length >= 3 &&
-        a.points.every((p: any) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))
+        validPoints(a.points)
       )) throw new Error("invalid");
       if (!window.confirm(`${incoming.length}개 영역으로 현재 데이터를 교체할까요?`)) return;
       const restored = incoming.map((area: Area) => ({
@@ -525,7 +593,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
     }
     if (mapRef.current && window.kakao) {
       const bounds = new window.kakao.maps.LatLngBounds();
-      area.points.forEach(([lng, lat]) => bounds.extend(new window.kakao.maps.LatLng(lat, lng)));
+      rings(area.points).flat().forEach(([lng, lat]) => bounds.extend(new window.kakao.maps.LatLng(lat, lng)));
       mapRef.current.setBounds(bounds);
     }
   };
@@ -579,6 +647,27 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
         <aside className="sidebar">
           <section className="search-section">
             <div className="section-heading"><h2>주소 검색</h2><MapPin size={17}/></div>
+            {canCreate && !drawMode && <button className="button subtle full" disabled={savingParcel} onClick={()=>{
+              clearParcel(); resetLots(); setBatch(!batch); setSearchResult(null); setMatchedAreas([]);
+              markerRef.current?.setMap(null);
+            }}>{batch?"일반 검색으로 돌아가기":"여러 지번으로 구역 만들기"}</button>}
+            {batch ? <div className="draw-panel" style={{maxHeight:"42vh",overflowY:"auto"}}>
+              <strong>여러 지번을 한 구역으로</strong>
+              <p>줄바꿈이나 쉼표로 구분하세요. 같은 동·리는 지번만 이어 써도 됩니다.</p>
+              <textarea aria-label="지번 목록" rows={4} style={{width:"100%",padding:8,font:"inherit",fontSize:12,resize:"vertical"}}
+                placeholder={"원주시 행구동 703-2, 703-3\n원주시 행구동 705"} value={lotText} disabled={savingParcel||loadingLots}
+                onChange={e=>{resetLots();setLotText(e.target.value);}}/>
+              {loadingLots ? <button className="button subtle full" onClick={resetLots}>조회 중지</button> :
+                <button className="button subtle full" disabled={!lotText.trim()||savingParcel} onClick={previewLots}>필지 경계 미리보기</button>}
+              <div aria-live="polite" style={{fontSize:12}}>{lotStatus}</div>
+              {lotErrors.map((msg,i)=><p key={i} style={{color:"#ac3025"}}>{msg}</p>)}
+              {!!lots.length && <details style={{fontSize:11}}><summary>확인된 지번 보기</summary>
+                {lots.map(l=><div key={l.pnu}>{l.address}</div>)}</details>}
+              {lots.length===1 && !lotErrors.length && <p>서로 다른 지번을 두 개 이상 입력하세요.</p>}
+              <label>구역 이름<input value={lotName} disabled={savingParcel} onChange={e=>setLotName(e.target.value)}/></label>
+              <button className="button primary full" disabled={lots.length<2||!!lotErrors.length||!lotName.trim()||savingParcel} onClick={saveLots}>
+                {savingParcel?"저장 중…":"한 구역으로 저장"}</button>
+            </div> : <>
             <div className="search-box">
               <input value={query} onChange={e => {clearParcel(); setQuery(e.target.value);}} onKeyDown={e => e.key === "Enter" && searchAddress()} placeholder="도로명 또는 지번 주소"/>
               <button aria-label="주소 검색" onClick={searchAddress}><Search size={18}/></button>
@@ -599,6 +688,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
               {matchedAreas.length ? <div className="match-list"><span className="status good">폴리곤 내부</span>{matchedAreas.map(a => <button key={a.id} className="match-item" onClick={() => { const area = areas.find(item => item.id === a.id); if (area) focusArea(area); }}><i style={{background:a.color}}/>{a.name}</button>)}</div>
               : <div className="status neutral">저장된 영역에 포함되지 않음</div>}
             </div>}
+            </>}
           </section>
 
           <section className="areas-section">
@@ -676,7 +766,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
                         <i className="area-swatch" style={{background:area.color}}/>
                         <span className="area-text">
                           <strong title={area.name} style={{overflow:"hidden",whiteSpace:"nowrap",textOverflow:"ellipsis"}}>{area.name}</strong>
-                          <small title={visibleDescription(area)}>{area.points.length}개 꼭짓점{visibleDescription(area) && " · " + visibleDescription(area)}</small>
+                          <small title={visibleDescription(area)}>{Array.isArray(area.points[0]?.[0]) ? area.points.length+"필지" : area.points.length+"개 꼭짓점"}{visibleDescription(area) && " · " + visibleDescription(area)}</small>
                         </span>
                       </button>
                       {canManageArea(area) && <div className="area-actions">
@@ -818,4 +908,42 @@ function fetchParcel(pnu: string, key: string, x: number, y: number, pointOnly =
 
 function visibleDescription(area: Area): string {
   return (area.description || "").replace(/\s*·\s*PNU\s+\d{19}\s*$/, "");
+}
+
+function rings(points: Point[] | Point[][]): Point[][] {
+  return Array.isArray(points[0]?.[0]) ? points as Point[][] : [points as Point[]];
+}
+function validPoints(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0 && rings(value).every(r =>
+    Array.isArray(r) && r.length >= 3 && r.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)));
+}
+function containsPosition(area: Area, pt: ReturnType<typeof point>) {
+  return rings(area.points).some(r => booleanPointInPolygon(pt, polygon([[...r,r[0]]])));
+}
+
+type Lot = { address:string; points:Point[]; pnu:string };
+function lotQueries(input:string) {
+  let prefix = "";
+  return input.split(/[,，;\n\t]+/).map(v=>v.trim()).filter(Boolean).map(v=>{
+    const m = v.replace(/(^|\s)산\s+(?=\d)/,"$1산").match(/^(?:(.+?)\s+)?(산\s*)?(\d+(?:-\d+)?)(?:번지)?$/);
+    if (!m) {prefix=""; return {query:v, number:""};}
+    if (m[1]) prefix=m[1];
+    const number=(m[2]?"산":"")+m[3];
+    return {query:prefix ? prefix+" "+number : v, number:prefix ? number : ""};
+  });
+}
+function lookupLot(geocoder:any, query:string, number:string):Promise<any> {
+  return new Promise((resolve,reject)=>{
+    if (!number) return reject(Error("동·리까지 포함한 지번 주소를 확인하세요."));
+    const timer = window.setTimeout(()=>reject(Error("주소 검색 시간 초과")),12000);
+    geocoder.addressSearch(query,(rows:any[],status:string)=>{
+      clearTimeout(timer);
+      const item=rows?.[0], a=item?.address;
+      if(status!==window.kakao.maps.services.Status.OK || rows?.length!==1 || !a ||
+        item.address_type?.startsWith("ROAD") ||
+        (a.mountain_yn==="Y"?"산":"")+a.main_address_no+(Number(a.sub_address_no)?"-"+a.sub_address_no:"")!==number)
+        return reject(Error("지번이 정확히 일치하지 않거나 여러 주소가 검색됩니다."));
+      resolve(a);
+    });
+  });
 }
