@@ -663,7 +663,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
                         onClick={() => removeFolder(folder)}><Trash2 size={14}/></button>
                     </>}
                   </div>
-                  {!collapsed && <div className="folder-areas">
+                  {!collapsed && <div className="folder-areas" style={{gridTemplateColumns:"minmax(0, 1fr)"}}>
                     {group.map(area => <div key={area.id} className={`area-card ${selectedId===area.id?"active":""}`}>
                       {foldersReady && canManageArea(area) && <input
                         type="checkbox"
@@ -674,7 +674,10 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
                       />}
                       <button className="area-main" onClick={() => focusArea(area)}>
                         <i className="area-swatch" style={{background:area.color}}/>
-                        <span className="area-text"><strong>{area.name}</strong><small>{area.points.length}개 꼭짓점{area.description ? ` · ${area.description}` : ""}</small></span>
+                        <span className="area-text">
+                          <strong title={area.name} style={{overflow:"hidden",whiteSpace:"nowrap",textOverflow:"ellipsis"}}>{area.name}</strong>
+                          <small title={visibleDescription(area)}>{area.points.length}개 꼭짓점{visibleDescription(area) && " · " + visibleDescription(area)}</small>
+                        </span>
                       </button>
                       {canManageArea(area) && <div className="area-actions">
                         <button className="icon-button small" title="이름 변경" onClick={() => {setEditingId(area.id);setEditName(area.name);}}><Pencil size={14}/></button>
@@ -811,4 +814,8 @@ function fetchParcel(pnu: string, key: string, x: number, y: number, pointOnly =
     script.src = "https://api.vworld.kr/req/data?" + params;
     document.head.appendChild(script);
   });
+}
+
+function visibleDescription(area: Area): string {
+  return (area.description || "").replace(/\s*·\s*PNU\s+\d{19}\s*$/, "");
 }
