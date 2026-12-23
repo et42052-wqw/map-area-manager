@@ -316,13 +316,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   };
   useEffect(() => {
     if (!parcel || !mapRef.current) return;
-    const maps = window.kakao.maps;
-    const bounds = new maps.LatLngBounds();
-    const overlays = parcel.points.map(part => new maps.Polygon({
-      map:mapRef.current, path:mapPath(part,maps,bounds), strokeWeight:3,
-      strokeColor:"#c2410c", strokeOpacity:1, fillColor:"#fb923c", fillOpacity:0.35, zIndex:20}));
-    mapRef.current.setBounds(bounds);
-    return () => overlays.forEach(o => o.setMap(null));
+    return previewLotsOnMap(mapRef.current, [parcel], areaInfoWindowRef, 3);
   }, [parcel]);
 
   const previewParcel = async (a:any, id:number) => {
@@ -378,14 +372,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   useEffect(()=>()=>{batchId.current++;},[]);
   useEffect(()=>{
     if (!lots.length || !mapRef.current) return;
-    const maps=window.kakao.maps, bounds=new maps.LatLngBounds();
-    const previews=lots.flatMap(lot=>lot.points).map(part=>{
-      const path=mapPath(part,maps,bounds);
-      return new maps.Polygon({map:mapRef.current,path,strokeWeight:2,strokeColor:"#c2410c",
-        fillColor:"#fb923c",fillOpacity:.35,zIndex:20});
-    });
-    mapRef.current.setBounds(bounds);
-    return ()=>previews.forEach(p=>p.setMap(null));
+    return previewLotsOnMap(mapRef.current, lots, areaInfoWindowRef, 2);
   },[lots]);
   async function previewLots(){
     resetLots();
@@ -659,6 +646,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
                 <button className="button subtle full" disabled={!lotText.trim()||savingParcel} onClick={previewLots}>필지 경계 미리보기</button>}
               <div aria-live="polite" style={{fontSize:12}}>{lotStatus}</div>
               {lotErrors.map((msg,i)=><p key={i} style={{color:"#ac3025"}}>{msg}</p>)}
+              {!!lots.length && <div style={{fontSize:12}}>지도에서 주황색 필지를 클릭하면 지번이 표시됩니다.</div>}
               {!!lots.length && <details style={{fontSize:11}}><summary>확인된 지번 보기</summary>
                 {lots.map(l=><div key={l.pnu}>{l.address}</div>)}</details>}
               {lots.length===1 && !lotErrors.length && <p>서로 다른 지번을 두 개 이상 입력하세요.</p>}
@@ -941,6 +929,43 @@ function containsPosition(area: Area, pt: ReturnType<typeof point>) {
 }
 
 type Lot = { address:string; points:Point[][][]; pnu:string };
+function previewLotsOnMap(map: any, lots: Lot[], info: { current: any }, strokeWeight: number) {
+  const maps = window.kakao.maps;
+  const bounds = new maps.LatLngBounds();
+  let popup: any = null;
+  const dispose = lots.flatMap(lot => lot.points.map(part => {
+    const overlay = new maps.Polygon({
+      map, path: mapPath(part, maps, bounds), strokeWeight, strokeColor: "#c2410c",
+      fillColor: "#fb923c", fillOpacity: 0.35, zIndex: 20, clickable: true
+    });
+    const showAddress = (event: any) => {
+      maps.event.preventMap();
+      info.current?.close();
+      const label = document.createElement("div");
+      label.style.cssText = "padding:8px 28px 8px 12px;max-width:240px;word-break:keep-all;font-size:13px";
+      label.textContent = lot.address;
+      popup = new maps.InfoWindow({
+        position: event.latLng, content: label, removable: true, zIndex: 30
+      });
+      info.current = popup;
+      popup.open(map);
+    };
+    maps.event.addListener(overlay, "click", showAddress);
+    return () => {
+      maps.event.removeListener(overlay, "click", showAddress);
+      overlay.setMap(null);
+    };
+  }));
+  map.setBounds(bounds);
+  return () => {
+    dispose.forEach(remove => remove());
+    if (popup && info.current === popup) {
+      popup.close();
+      info.current = null;
+    }
+  };
+}
+
 function lotQueries(input:string) {
   let prefix = "";
   return input.split(/[,，;\n\t]+/).map(v=>v.trim()).filter(Boolean).map(v=>{
