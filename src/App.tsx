@@ -398,7 +398,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
     setLoadingLots(false); setLots([...found.values()]); setLotErrors(errors);
     const duplicates=queries.length-found.size-errors.length;
     setLotStatus(found.size+"필지 확인"+(duplicates?" · 중복 "+duplicates+"건 제외":"")+
-      (errors.length?" · 실패한 주소를 수정한 뒤 다시 조회하세요.":""));
+      (errors.length?" · 아래 사유를 확인한 뒤 다시 조회하세요.":""));
   }
   async function saveLots(){
     if(!canCreate || savingParcel || loadingLots || lotErrors.length || lots.length<2 || !lotName.trim()) return;
@@ -976,18 +976,56 @@ function lotQueries(input:string) {
     return {query:prefix ? prefix+" "+number : v, number:prefix ? number : ""};
   });
 }
+function matchesRegion(input: string, name: string) {
+  const tokens = (s: string) => s.trim().replace(/^(강원특별자치도|강원도)(?=\s)/, "강원").split(/\s+/);
+  const wanted = tokens(input);
+  const actual = tokens(name.replace(/\s+(?:산\s*)?\d+(?:-\d+)?(?:번지)?$/, ""));
+  // 읍·면 생략은 허용하되 마지막 동·리는 반드시 일치해야 한다.
+  if (actual.pop() !== wanted.pop()) return false;
+  let start = 0;
+  return wanted.every(word => {
+    const index = actual.indexOf(word, start);
+    start = index + 1;
+    return index >= 0;
+  });
+}
+
+function selectLot(rows: any[], query: string, number: string) {
+  const addresses = rows.filter(row => row?.address && !row.address_type?.startsWith("ROAD"))
+    .map(row => row.address);
+  if (!addresses.length) throw Error(rows.every(row => row?.address_type?.startsWith("ROAD"))
+    ? "도로명주소만 검색됩니다. 동·리와 지번을 확인하세요." : "검색 결과에 지번 정보가 없습니다.");
+  const region = query.slice(0, -number.length).trim();
+  const local = addresses.filter(a => matchesRegion(region, a.address_name || ""));
+  const examples = (list: any[]) => [...new Set(list.map(a => a.address_name).filter(Boolean))].slice(0,3).join(", ");
+  if (!local.length) throw Error("입력한 지역과 일치하지 않습니다. 검색 결과 " + examples(addresses));
+  const exact = local.filter(a =>
+    (a.mountain_yn === "Y" ? "산" : "") + a.main_address_no +
+    (Number(a.sub_address_no) ? "-" + a.sub_address_no : "") === number);
+  if (!exact.length) throw Error("산 여부 또는 본번·부번이 다릅니다. 검색 결과 " + examples(local));
+  const parcels = new Map(exact.map(a => [parcelNumber(a), a]));
+  if (parcels.size > 1) throw Error("일치하는 필지가 " + parcels.size + "개입니다. 시·군·구와 읍·면을 추가하세요. " + examples(exact));
+  return exact[0];
+}
+
 function lookupLot(geocoder:any, query:string, number:string):Promise<any> {
   return new Promise((resolve,reject)=>{
     if (!number) return reject(Error("동·리까지 포함한 지번 주소를 확인하세요."));
     const timer = window.setTimeout(()=>reject(Error("주소 검색 시간 초과")),12000);
-    geocoder.addressSearch(query,(rows:any[],status:string)=>{
-      clearTimeout(timer);
-      const item=rows?.[0], a=item?.address;
-      if(status!==window.kakao.maps.services.Status.OK || rows?.length!==1 || !a ||
-        item.address_type?.startsWith("ROAD") ||
-        (a.mountain_yn==="Y"?"산":"")+a.main_address_no+(Number(a.sub_address_no)?"-"+a.sub_address_no:"")!==number)
-        return reject(Error("지번이 정확히 일치하지 않거나 여러 주소가 검색됩니다."));
-      resolve(a);
-    });
+    const all: any[] = [];
+    const deadline = Date.now() + 12000;
+    geocoder.addressSearch(query,(rows:any[],status:string,pagination?:{hasNextPage:boolean;nextPage:()=>void})=>{
+      if (Date.now() > deadline) return;
+      if (!pagination?.hasNextPage || !rows?.length || status !== window.kakao.maps.services.Status.OK) clearTimeout(timer);
+      const codes = window.kakao.maps.services.Status;
+      if (status === codes.ZERO_RESULT || (status === codes.OK && !rows?.length))
+        return reject(Error("카카오 주소 검색 결과가 없습니다. 지번을 확인하세요."));
+      if (status !== codes.OK) return reject(Error("카카오 주소 검색 오류 (" + status + "). 잠시 후 다시 조회하세요."));
+      all.push(...rows);
+      try {
+        if (pagination?.hasNextPage) return pagination.nextPage();
+        resolve(selectLot(all,query,number));
+      } catch (error) { clearTimeout(timer); reject(error); }
+    }, {size:30});
   });
 }
