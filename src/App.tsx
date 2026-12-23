@@ -47,6 +47,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   const [areaDescription, setAreaDescription] = useState("");
   const [query, setQuery] = useState("");
   const [searchResult, setSearchResult] = useState<SearchResult | null>(null);
+  const [memoIds, setMemoIds] = useState<string[]>([]);
   const [matchedAreas, setMatchedAreas] = useState<Area[]>([]);
   const [notice, setNotice] = useState("지도를 불러오는 중입니다.");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -125,14 +126,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
       label.style.maxWidth = "220px";
       label.style.overflowWrap = "anywhere";
       label.textContent = area.name;
-      const { memo } = areaNotes(area);
-      if (memo) {
-        const note = document.createElement("div");
-        note.style.cssText = "margin-top:5px;white-space:pre-wrap;max-height:150px;overflow:auto;font-size:13px;color:#475569";
-        note.textContent = memo;
-        label.appendChild(note);
-      }
-
+      setMemoIds([area.id]);
       areaInfoWindowRef.current?.close();
       areaInfoWindowRef.current = new kakao.maps.InfoWindow({
         position: mouseEvent.latLng,
@@ -237,6 +231,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
     setDraftPoints([]);
     setAreaName("");
     setAreaDescription("");
+    setMemoIds([]);
     drawModeRef.current = true;
     setDrawMode(true);
     if (draftOverlayRef.current) draftOverlayRef.current.setMap(null);
@@ -277,6 +272,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
     await saveArea(area, session);
     const next = [...areas, area];
     setAreas(next);
+    setMemoIds([area.id]);
     setSelectedId(area.id);
     drawModeRef.current = false;
     setDrawMode(false);
@@ -431,6 +427,8 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
     const id = lookupId.current;
     if (!query.trim()) { setNotice("검색할 주소를 입력해 주세요."); return; }
     if (!geocoderRef.current) { setNotice("지도 서비스가 아직 준비되지 않았습니다."); return; }
+    setMemoIds([]);
+    areaInfoWindowRef.current?.close();
     geocoderRef.current.addressSearch(query.trim(), (result: any[], status: string) => {
       if (id !== lookupId.current) return;
       if (status !== window.kakao.maps.services.Status.OK || !result.length) {
@@ -459,6 +457,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
         } catch { return false; }
       });
       setMatchedAreas(matches);
+      setMemoIds(matches.map(area => area.id));
       if (markerRef.current) markerRef.current.setMap(null);
       markerRef.current = new window.kakao.maps.Marker({
         map: mapRef.current, position: new window.kakao.maps.LatLng(found.y, found.x)
@@ -494,6 +493,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
       const apply = (list: Area[]) => list.map(a => a.id === area.id ? {...a, ...changes} : a);
       setAreas(apply);
       setMatchedAreas(apply);
+      if (changes.description !== area.description) setMemoIds([area.id]);
       setEditingId(null);
       setNotice("구역 정보를 저장했습니다.");
     } catch {
@@ -529,6 +529,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
       setAreas(restored);
       setCheckedAreas(new Set());
       setSelectedId(null);
+      setMemoIds([]);
       setNotice(`${incoming.length}개 영역을 불러왔습니다.`);
     } catch { setNotice("올바른 백업 JSON 파일이 아닙니다."); }
   };
@@ -587,6 +588,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   };
 
   const focusArea = (area: Area) => {
+    setMemoIds([area.id]);
     setSelectedId(area.id);
     const folderKey = area.folderId && folderKeys.has(area.folderId) ? area.folderId : "";
     if (hiddenFolders.has(folderKey)) {
@@ -653,7 +655,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
           <section className="search-section">
             <div className="section-heading"><h2>주소 검색</h2><MapPin size={17}/></div>
             {canCreate && !drawMode && <button className="button subtle full" disabled={savingParcel} onClick={()=>{
-              clearParcel(); resetLots(); setBatch(!batch); setSearchResult(null); setMatchedAreas([]);
+              clearParcel(); resetLots(); setBatch(!batch); setMemoIds([]); setSearchResult(null); setMatchedAreas([]);
               markerRef.current?.setMap(null);
             }}>{batch?"일반 검색으로 돌아가기":"여러 지번으로 구역 만들기"}</button>}
             {batch ? <div className="draw-panel" style={{maxHeight:"42vh",overflowY:"auto"}}>
@@ -828,7 +830,10 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
             <div><strong>지도</strong><span>{role === "viewer" ? "조회 전용 모드입니다" : "서울 중심으로 시작합니다"}</span></div>
             {drawMode && <span className="drawing-indicator"><span/> 그리기 모드 · 지도 클릭으로 꼭짓점 추가</span>}
           </div>
-          <div ref={mapEl} id="map" />
+          <div style={{position:"relative",display:"flex",flex:1,minHeight:0,isolation:"isolate"}}>
+            <div ref={mapEl} id="map" style={{zIndex:0,minWidth:0}} />
+            <MapNotes areas={areas} ids={memoIds} onClose={()=>setMemoIds([])} />
+          </div>
           {!sdkReady && <div className="map-loading"><div className="spinner"/><strong>카카오맵 연결 준비</strong><span>API 키와 도메인 설정을 확인하고 있습니다.</span></div>}
           <div className="map-legend"><span><i className="legend-area"/> 저장된 폴리곤</span><span><i className="legend-pin"/> 검색 위치</span></div>
         </section>
@@ -969,6 +974,29 @@ function withMemo(area: Area, memo: string) {
   const { original } = areaNotes(area);
   return memo ? memoPrefix + JSON.stringify(memo) + "\n" + original : original;
 }
+function MapNotes({areas, ids, onClose}: {areas: Area[]; ids: string[]; onClose: () => void}) {
+  const notes = areas.filter(area => ids.includes(area.id) && areaNotes(area).memo);
+  if (!notes.length) return null;
+  return (
+    <section aria-label="구역 메모" aria-live="polite" style={{
+      position:"absolute", top:12, left:12, zIndex:2, width:"min(310px, calc(100% - 24px))",
+      maxHeight:"42%", display:"flex", flexDirection:"column", background:"#fff",
+      border:"1px solid #dbe4ef", borderRadius:10, boxShadow:"0 3px 14px #172d4926", color:"#22364f"
+    }}>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"5px 6px 4px 14px",fontSize:12}}>
+        <strong>구역 메모</strong>
+        <button className="icon-button small" type="button" aria-label="메모 닫기" onClick={onClose}><X size={15}/></button>
+      </div>
+      <div key={ids.join(",")} style={{overflowY:"auto",overscrollBehavior:"contain",padding:"0 14px 12px",overflowWrap:"anywhere"}}>
+        {notes.map(area => <div key={area.id} style={{borderTop:"1px solid #edf1f6",paddingTop:9,fontSize:13,lineHeight:1.55}}>
+          <strong style={{borderLeft:"4px solid "+area.color,paddingLeft:7}}>{area.name}</strong>
+          <div style={{whiteSpace:"pre-wrap",marginTop:5,color:"#37485d"}}>{areaNotes(area).memo}</div>
+        </div>)}
+      </div>
+    </section>
+  );
+}
+
 function visibleDescription(area: Area): string {
   return areaNotes(area).original.replace(/\s*·\s*PNU\s+\d{19}\s*$/, "");
 }
