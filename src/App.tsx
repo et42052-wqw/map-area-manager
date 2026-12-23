@@ -405,10 +405,12 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
     setLoadingLots(false); setLots([...found.values()]); setLotErrors(errors);
     const duplicates=queries.length-found.size-errors.length;
     setLotStatus(found.size+"필지 확인"+(duplicates?" · 중복 "+duplicates+"건 제외":"")+
-      (errors.length?" · 아래 사유를 확인한 뒤 다시 조회하세요.":""));
+      (errors.length?" · 경고 "+errors.length+"건은 저장에서 제외됩니다.":""));
   }
+  const canSaveLots = canCreate && !savingParcel && !loadingLots && !!lotName.trim()
+    && lots.length >= (lotErrors.length ? 1 : 2);
   async function saveLots(){
-    if(!canCreate || savingParcel || loadingLots || lotErrors.length || lots.length<2 || !lotName.trim()) return;
+    if (!canSaveLots) return;
     const area:Area={id:crypto.randomUUID(),name:lotName.trim(),userId:session.user.id,
       color:areaColor,createdAt:Date.now(),points:lots.flatMap(l=>l.points),
       description:lots.map(l=>l.address).join(", ")};
@@ -417,7 +419,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
       await saveArea(area,session);
       setAreas(prev=>[...prev,area]); setSelectedId(area.id);
       resetLots(); setLotName(""); setLotText(""); setBatch(false);
-      setNotice(area.name+" · "+lots.length+"필지를 한 구역으로 저장했습니다.");
+      setNotice(area.name+" · "+lots.length+"필지를 한 구역으로 저장했습니다." + (lotErrors.length ? " (경고 "+lotErrors.length+"건 제외)" : ""));
     } catch {setLotStatus("저장 실패 · 권한과 연결 상태를 확인하세요.");}
     finally {setSavingParcel(false);}
   }
@@ -667,14 +669,18 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
               {loadingLots ? <button className="button subtle full" onClick={resetLots}>조회 중지</button> :
                 <button className="button subtle full" disabled={!lotText.trim()||savingParcel} onClick={previewLots}>필지 경계 미리보기</button>}
               <div aria-live="polite" style={{fontSize:12}}>{lotStatus}</div>
-              {lotErrors.map((msg,i)=><p key={i} style={{color:"#ac3025"}}>{msg}</p>)}
+              {!!lotErrors.length && <details style={{fontSize:12,color:"#ac3025"}}>
+                <summary style={{cursor:"pointer"}}>제외된 지번과 사유 보기 ({lotErrors.length}건)</summary>
+                {lotErrors.map((msg,i)=><p key={i} style={{color:"#ac3025"}}>{msg}</p>)}
+              </details>}
+              {!!lotErrors.length && !lots.length && <p>저장할 필지가 없습니다. 지번을 확인한 뒤 다시 조회하세요.</p>}
               {!!lots.length && <div style={{fontSize:12}}>지도에서 주황색 필지를 클릭하면 지번이 표시됩니다.</div>}
               {!!lots.length && <details style={{fontSize:11}}><summary>확인된 지번 보기</summary>
                 {lots.map(l=><div key={l.pnu}>{l.address}</div>)}</details>}
               {lots.length===1 && !lotErrors.length && <p>서로 다른 지번을 두 개 이상 입력하세요.</p>}
               <label>구역 이름<input value={lotName} disabled={savingParcel} onChange={e=>setLotName(e.target.value)}/></label>
-              <button className="button primary full" disabled={lots.length<2||!!lotErrors.length||!lotName.trim()||savingParcel} onClick={saveLots}>
-                {savingParcel?"저장 중…":"한 구역으로 저장"}</button>
+              <button className="button primary full" disabled={!canSaveLots} onClick={saveLots}>
+                {savingParcel?"저장 중…":lotErrors.length && lots.length ? "확인된 "+lots.length+"필지만 한 구역으로 저장" : "한 구역으로 저장"}</button>
             </div> : <>
             <div className="search-box">
               <input value={query} onChange={e => {clearParcel(); setQuery(e.target.value);}} onKeyDown={e => e.key === "Enter" && searchAddress()} placeholder="도로명 또는 지번 주소"/>
