@@ -6,7 +6,7 @@ export interface Area {
   name: string;
   color: string;
   description: string;
-  points: Point[] | Point[][];
+  points: Point[] | Point[][] | Point[][][]; // 단일 외곽선, 기존 외곽선 목록, 또는 다각형별 [외곽선, ...내부 경계]
   createdAt: number;
 }
 export interface SearchResult {

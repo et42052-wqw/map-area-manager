@@ -98,8 +98,8 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   const paintArea = useCallback((area: Area) => {
     if (!mapRef.current || !window.kakao) return;
     const kakao = window.kakao;
-    rings(area.points).forEach((ring,index)=>{
-    const path = ring.map(([lng, lat]) => new kakao.maps.LatLng(lat, lng));
+    polygons(area.points).forEach((part,index)=>{
+    const path = mapPath(part, kakao.maps);
     const old = overlaysRef.current.get(area.id + ":" + index);
     if (old) old.setMap(null);
     const polygonOverlay = new kakao.maps.Polygon({
@@ -304,7 +304,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
     settings.current?.close();
     setNotice(value ? "브이월드 설정을 저장했습니다." : "브이월드 키를 삭제했습니다.");
   }
-  const [parcel, setParcel] = useState<{points:Point[]; address:string; pnu:string} | null>(null);
+  const [parcel, setParcel] = useState<{points:Point[][][]; address:string; pnu:string} | null>(null);
   const [parcelName, setParcelName] = useState("");
   const [parcelMessage, setParcelMessage] = useState("");
   const [savingParcel, setSavingParcel] = useState(false);
@@ -317,13 +317,12 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   useEffect(() => {
     if (!parcel || !mapRef.current) return;
     const maps = window.kakao.maps;
-    const path = parcel.points.map(([lng,lat]) => new maps.LatLng(lat,lng));
     const bounds = new maps.LatLngBounds();
-    path.forEach(p => bounds.extend(p));
-    const overlay = new maps.Polygon({map:mapRef.current, path, strokeWeight:3,
-      strokeColor:"#c2410c", strokeOpacity:1, fillColor:"#fb923c", fillOpacity:0.35, zIndex:20});
+    const overlays = parcel.points.map(part => new maps.Polygon({
+      map:mapRef.current, path:mapPath(part,maps,bounds), strokeWeight:3,
+      strokeColor:"#c2410c", strokeOpacity:1, fillColor:"#fb923c", fillOpacity:0.35, zIndex:20}));
     mapRef.current.setBounds(bounds);
-    return () => overlay.setMap(null);
+    return () => overlays.forEach(o => o.setMap(null));
   }, [parcel]);
 
   const previewParcel = async (a:any, id:number) => {
@@ -380,9 +379,8 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   useEffect(()=>{
     if (!lots.length || !mapRef.current) return;
     const maps=window.kakao.maps, bounds=new maps.LatLngBounds();
-    const previews=lots.map(lot=>{
-      const path=lot.points.map(([x,y])=>new maps.LatLng(y,x));
-      path.forEach(p=>bounds.extend(p));
+    const previews=lots.flatMap(lot=>lot.points).map(part=>{
+      const path=mapPath(part,maps,bounds);
       return new maps.Polygon({map:mapRef.current,path,strokeWeight:2,strokeColor:"#c2410c",
         fillColor:"#fb923c",fillOpacity:.35,zIndex:20});
     });
@@ -418,7 +416,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   async function saveLots(){
     if(!canCreate || savingParcel || loadingLots || lotErrors.length || lots.length<2 || !lotName.trim()) return;
     const area:Area={id:crypto.randomUUID(),name:lotName.trim(),userId:session.user.id,
-      color:areaColor,createdAt:Date.now(),points:lots.map(l=>l.points),
+      color:areaColor,createdAt:Date.now(),points:lots.flatMap(l=>l.points),
       description:lots.map(l=>l.address).join(", ")};
     setSavingParcel(true);
     try {
@@ -593,7 +591,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
     }
     if (mapRef.current && window.kakao) {
       const bounds = new window.kakao.maps.LatLngBounds();
-      rings(area.points).flat().forEach(([lng, lat]) => bounds.extend(new window.kakao.maps.LatLng(lat, lng)));
+      polygons(area.points).flat(2).forEach(([lng, lat]) => bounds.extend(new window.kakao.maps.LatLng(lat, lng)));
       mapRef.current.setBounds(bounds);
     }
   };
@@ -766,7 +764,7 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
                         <i className="area-swatch" style={{background:area.color}}/>
                         <span className="area-text">
                           <strong title={area.name} style={{overflow:"hidden",whiteSpace:"nowrap",textOverflow:"ellipsis"}}>{area.name}</strong>
-                          <small title={visibleDescription(area)}>{Array.isArray(area.points[0]?.[0]) ? area.points.length+"필지" : area.points.length+"개 꼭짓점"}{visibleDescription(area) && " · " + visibleDescription(area)}</small>
+                          <small title={visibleDescription(area)}>{Array.isArray(area.points[0]?.[0]) && Array.isArray(area.points[0][0][0]) ? area.points.length+"개 영역" : Array.isArray(area.points[0]?.[0]) ? area.points.length+"필지" : area.points.length+"개 꼭짓점"}{visibleDescription(area) && " · " + visibleDescription(area)}</small>
                         </span>
                       </button>
                       {canManageArea(area) && <div className="area-actions">
@@ -847,7 +845,7 @@ function parcelNumber(a: any): string {
     + String(a.main_address_no).padStart(4,"0") + String(a.sub_address_no || "0").padStart(4,"0");
 }
 
-function parcelRing(response: any, pnu: string, key: string): Point[] {
+function parcelPolygons(response: any, pnu: string, key: string): Point[][][] {
   if (response?.status === "ERROR") {
     const e = response.error || {};
     const detail = [e.code, e.text || e.message].filter(v => typeof v === "string").join(" · ")
@@ -858,11 +856,16 @@ function parcelRing(response: any, pnu: string, key: string): Point[] {
   if (!Array.isArray(features) || features.filter(f => f?.properties?.pnu === pnu).length !== 1)
     throw Error("해당 지번과 일치하는 단일 필지 경계를 찾지 못했습니다.");
   const g = features.find(f => f?.properties?.pnu === pnu).geometry;
-  const rings = g?.type === "Polygon" ? g.coordinates :
-    g?.type === "MultiPolygon" && g.coordinates?.length === 1 ? g.coordinates[0] : null;
-  if (!Array.isArray(rings) || rings.length !== 1)
-    throw Error("분리된 필지나 내부에 구멍이 있는 필지는 현재 저장할 수 없습니다.");
-  const ring = rings[0];
+  const parts = g?.type === "Polygon" ? [g.coordinates] :
+    g?.type === "MultiPolygon" ? g.coordinates : null;
+  if (!Array.isArray(parts) || !parts.length) throw Error("필지 경계를 찾지 못했습니다.");
+  return parts.map(part => {
+    if (!Array.isArray(part) || !part.length) throw Error("필지 경계가 비어 있습니다.");
+    return part.map(readRing);
+  });
+}
+
+function readRing(ring: unknown): Point[] {
   if (!Array.isArray(ring) || ring.length < 4 || !ring.every(p => Array.isArray(p)
     && Number.isFinite(p[0]) && Number.isFinite(p[1]) && p[0]>124 && p[0]<132 && p[1]>32 && p[1]<39)
     || ring[0][0] !== ring[ring.length-1][0] || ring[0][1] !== ring[ring.length-1][1]
@@ -871,7 +874,7 @@ function parcelRing(response: any, pnu: string, key: string): Point[] {
   return ring.slice(0,-1).map(([x,y]: Point) => [x,y]);
 }
 
-function fetchParcel(pnu: string, key: string, x: number, y: number, pointOnly = false): Promise<Point[]> {
+function fetchParcel(pnu: string, key: string, x: number, y: number, pointOnly = false): Promise<Point[][][]> {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return Promise.reject(Error("주소 좌표를 확인하세요."));
   return new Promise((resolve, reject) => {
     const callback = "parcel_" + crypto.randomUUID().replace(/-/g, "");
@@ -898,7 +901,7 @@ function fetchParcel(pnu: string, key: string, x: number, y: number, pointOnly =
         resolve(fetchParcel(pnu,key,x,y,true));
         return;
       }
-      try { resolve(parcelRing(res, pnu, key)); } catch (err) { reject(err); }
+      try { resolve(parcelPolygons(res, pnu, key)); } catch (err) { reject(err); }
     };
     script.onerror = fail;
     script.src = "https://api.vworld.kr/req/data?" + params;
@@ -910,18 +913,34 @@ function visibleDescription(area: Area): string {
   return (area.description || "").replace(/\s*·\s*PNU\s+\d{19}\s*$/, "");
 }
 
-function rings(points: Point[] | Point[][]): Point[][] {
-  return Array.isArray(points[0]?.[0]) ? points as Point[][] : [points as Point[]];
-}
-function validPoints(value: unknown): boolean {
-  return Array.isArray(value) && value.length > 0 && rings(value).every(r =>
-    Array.isArray(r) && r.length >= 3 && r.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)));
-}
-function containsPosition(area: Area, pt: ReturnType<typeof point>) {
-  return rings(area.points).some(r => booleanPointInPolygon(pt, polygon([[...r,r[0]]])));
+function polygons(points: Area["points"]): Point[][][] {
+  const first = points[0]?.[0];
+  if (!Array.isArray(first)) return [[points as Point[]]];
+  if (!Array.isArray(first[0])) return (points as Point[][]).map(r => [r]);
+  return points as Point[][][];
 }
 
-type Lot = { address:string; points:Point[]; pnu:string };
+function mapPath(part: Point[][], maps: any, bounds?: any) {
+  const paths = part.map(ring => ring.map(([lng,lat]) => {
+    const p = new maps.LatLng(lat,lng);
+    bounds?.extend(p);
+    return p;
+  }));
+  return paths.length === 1 ? paths[0] : paths;
+}
+
+function validPoints(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0 && polygons(value).every(part =>
+    Array.isArray(part) && part.length > 0 && part.every(r =>
+      Array.isArray(r) && r.length >= 3 && r.every(p =>
+        Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))));
+}
+function containsPosition(area: Area, pt: ReturnType<typeof point>) {
+  return polygons(area.points).some(part =>
+    booleanPointInPolygon(pt, polygon(part.map(r => [...r,r[0]]))));
+}
+
+type Lot = { address:string; points:Point[][][]; pnu:string };
 function lotQueries(input:string) {
   let prefix = "";
   return input.split(/[,，;\n\t]+/).map(v=>v.trim()).filter(Boolean).map(v=>{
