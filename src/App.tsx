@@ -50,6 +50,10 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
   const [matchedAreas, setMatchedAreas] = useState<Area[]>([]);
   const [notice, setNotice] = useState("지도를 불러오는 중입니다.");
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editColor, setEditColor] = useState(COLORS[0]);
+  const [editMemo, setEditMemo] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState("");
   const [editName, setEditName] = useState("");
 
   const selectedArea = areas.find(a => a.id === selectedId) ?? null;
@@ -121,6 +125,13 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
       label.style.maxWidth = "220px";
       label.style.overflowWrap = "anywhere";
       label.textContent = area.name;
+      const { memo } = areaNotes(area);
+      if (memo) {
+        const note = document.createElement("div");
+        note.style.cssText = "margin-top:5px;white-space:pre-wrap;max-height:150px;overflow:auto;font-size:13px;color:#475569";
+        note.textContent = memo;
+        label.appendChild(note);
+      }
 
       areaInfoWindowRef.current?.close();
       areaInfoWindowRef.current = new kakao.maps.InfoWindow({
@@ -470,15 +481,24 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
     setNotice(`'${area.name}' 영역을 삭제했습니다.`);
   };
 
-  const renameArea = async (area: Area) => {
-    if (!canManageArea(area)) { setNotice("이 영역을 수정할 권한이 없습니다."); return; }
-    const name = editName.trim();
-    if (!name) return;
-    const updated = { ...area, name };
-    await saveArea(updated, session);
-    setAreas(prev => prev.map(a => a.id === area.id ? updated : a));
-    setEditingId(null);
-    setNotice("영역 이름을 변경했습니다.");
+  const saveAreaEdit = async (area: Area) => {
+    if (!canManageArea(area) || savingEdit || !editName.trim()) return;
+    const changes = {
+      name: editName.trim(), color: editColor,
+      description: withMemo(area, editMemo.trim())
+    };
+    setSavingEdit(true);
+    setEditError("");
+    try {
+      await saveArea({ ...area, ...changes }, session);
+      const apply = (list: Area[]) => list.map(a => a.id === area.id ? {...a, ...changes} : a);
+      setAreas(apply);
+      setMatchedAreas(apply);
+      setEditingId(null);
+      setNotice("구역 정보를 저장했습니다.");
+    } catch {
+      setEditError("저장하지 못했습니다. 연결과 수정 권한을 확인하고 다시 시도하세요.");
+    } finally { setSavingEdit(false); }
   };
 
   const exportJson = () => {
@@ -752,14 +772,49 @@ function MapWorkspace({ session, onSignOut }: { session: AuthSession; onSignOut:
                         <i className="area-swatch" style={{background:area.color}}/>
                         <span className="area-text">
                           <strong title={area.name} style={{overflow:"hidden",whiteSpace:"nowrap",textOverflow:"ellipsis"}}>{area.name}</strong>
+                          {areaNotes(area).memo && <small title={areaNotes(area).memo} style={{color:"#475569",fontSize:11}}>메모 · {areaNotes(area).memo}</small>}
                           <small title={visibleDescription(area)}>{Array.isArray(area.points[0]?.[0]) && Array.isArray(area.points[0][0][0]) ? area.points.length+"개 영역" : Array.isArray(area.points[0]?.[0]) ? area.points.length+"필지" : area.points.length+"개 꼭짓점"}{visibleDescription(area) && " · " + visibleDescription(area)}</small>
                         </span>
                       </button>
                       {canManageArea(area) && <div className="area-actions">
-                        <button className="icon-button small" title="이름 변경" onClick={() => {setEditingId(area.id);setEditName(area.name);}}><Pencil size={14}/></button>
+                        <button className="icon-button small" title="구역 이름·색상·메모 수정" disabled={savingEdit} onClick={() => {
+                          setEditingId(area.id); setEditName(area.name); setEditColor(area.color);
+                          setEditMemo(areaNotes(area).memo); setEditError("");
+                        }}><Pencil size={14}/></button>
                         <button className="icon-button small danger" title="삭제" onClick={() => removeArea(area)}><Trash2 size={14}/></button>
                       </div>}
-                      {canManageArea(area) && editingId===area.id && <div className="rename-row"><input value={editName} onChange={e=>setEditName(e.target.value)} onKeyDown={e=>e.key==="Enter"&&renameArea(area)}/><button onClick={()=>renameArea(area)}><Check size={15}/></button><button onClick={()=>setEditingId(null)}><X size={15}/></button></div>}
+                      {canManageArea(area) && editingId===area.id && (
+                        <form onSubmit={e=>{e.preventDefault(); void saveAreaEdit(area);}}
+                          onKeyDown={e=>{if(e.key==="Escape" && !savingEdit && !e.nativeEvent.isComposing) setEditingId(null);}}
+                          style={{display:"grid",gap:10,marginTop:10,paddingTop:10,borderTop:"1px solid #dbe4ef",fontSize:12}}>
+                          <label>구역 이름
+                            <input required disabled={savingEdit} value={editName} onChange={e=>setEditName(e.target.value)}
+                              style={{display:"block",width:"100%",marginTop:5,padding:7,border:"1px solid #cbd5e1",borderRadius:6}}/>
+                          </label>
+                          <div>구역 색상
+                            <div style={{display:"flex",alignItems:"center",gap:9,marginTop:6,flexWrap:"wrap"}}>
+                              {COLORS.map(c=><button key={c} type="button" disabled={savingEdit}
+                                className={editColor===c?"color-dot chosen":"color-dot"} style={{background:c,padding:0}}
+                                aria-label={"색상 "+c} aria-pressed={editColor===c} onClick={()=>setEditColor(c)}>
+                                {editColor===c && <Check size={13} color="white"/>}
+                              </button>)}
+                              <input type="color" aria-label="직접 색상 선택" title="직접 색상 선택" disabled={savingEdit}
+                                value={editColor} onChange={e=>setEditColor(e.target.value.toUpperCase())} style={{width:36,height:26}}/>
+                            </div>
+                          </div>
+                          <label>메모
+                            <textarea rows={4} value={editMemo} disabled={savingEdit} onChange={e=>setEditMemo(e.target.value)}
+                              placeholder="확인할 내용이나 변경 이력을 적어 두세요."
+                              style={{display:"block",width:"100%",marginTop:5,padding:8,resize:"vertical",font:"inherit",lineHeight:1.5,border:"1px solid #cbd5e1",borderRadius:6}}/>
+                          </label>
+                          <small>이 구역을 볼 수 있는 사용자에게 메모도 표시됩니다.</small>
+                          {editError && <div role="alert" style={{color:"#b91c1c"}}>{editError}</div>}
+                          <div style={{display:"flex",justifyContent:"flex-end",gap:6}}>
+                            <button className="button" type="button" disabled={savingEdit} onClick={()=>setEditingId(null)}>취소</button>
+                            <button className="button primary" disabled={savingEdit || !editName.trim()}>{savingEdit?"저장 중…":"저장"}</button>
+                          </div>
+                        </form>
+                      )}
                     </div>)}
                   </div>}
                 </div>;
@@ -897,8 +952,25 @@ function fetchParcel(pnu: string, key: string, x: number, y: number, pointOnly =
   });
 }
 
+// Keep the original description and its trailing PNU intact for duplicate detection.
+const memoPrefix = "[map-area-memo:v1] ";
+function areaNotes(area: Area) {
+  const original = area.description || "";
+  const end = original.indexOf("\n");
+  if (original.startsWith(memoPrefix) && end > 0) {
+    try {
+      const memo = JSON.parse(original.slice(memoPrefix.length, end));
+      if (typeof memo === "string") return { memo, original: original.slice(end + 1) };
+    } catch { /* Preserve unrecognized legacy descriptions. */ }
+  }
+  return { memo: "", original };
+}
+function withMemo(area: Area, memo: string) {
+  const { original } = areaNotes(area);
+  return memo ? memoPrefix + JSON.stringify(memo) + "\n" + original : original;
+}
 function visibleDescription(area: Area): string {
-  return (area.description || "").replace(/\s*·\s*PNU\s+\d{19}\s*$/, "");
+  return areaNotes(area).original.replace(/\s*·\s*PNU\s+\d{19}\s*$/, "");
 }
 
 function polygons(points: Area["points"]): Point[][][] {
